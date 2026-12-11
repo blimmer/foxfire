@@ -110,24 +110,34 @@ impl SessionCore {
     }
 
     fn start_prompt(&mut self, submission: Submission, attachments: Vec<acp::ContentBlock>) {
-        let (skill, text) = match self.invoked_skill(&submission.text) {
-            Some((name, rest)) => (Some(acp::ContentBlock::Skill(acp::SkillReference::new(name))), rest),
-            None => (None, submission.text.as_str()),
-        };
+        let (skills, text) = self.invoked_skills(&submission.text);
+        let skills = skills.into_iter().map(|name| acp::ContentBlock::Skill(acp::SkillReference::new(name)));
         let text = (!text.trim().is_empty()).then(|| acp::ContentBlock::from(text));
         let quoted = self.chat.as_ref().and_then(|chat| chat.quote(&submission.sources));
         let comments = submission.comments.iter().map(ArtifactComment::to_block);
         let links = submission.links.iter().cloned().map(acp::ContentBlock::ResourceLink);
-        let content =
-            skill.into_iter().chain(text).chain(quoted).chain(comments).chain(attachments).chain(links).collect();
+        let content = skills.chain(text).chain(quoted).chain(comments).chain(attachments).chain(links).collect();
         self.send_prompt(submission, content, acp::IdempotencyKey::generate());
     }
 
-    fn invoked_skill<'a>(&self, text: &'a str) -> Option<(&'a str, &'a str)> {
-        let invocation = text.strip_prefix('/')?;
-        let (name, rest) = invocation.split_once(char::is_whitespace).unwrap_or((invocation, ""));
-        let known = self.available_commands.iter().any(|command| command.skill && command.name == name);
-        (known && self.session.takes_skill_references()).then(|| (name, rest.trim_start()))
+    fn invoked_skills<'a>(&self, text: &'a str) -> (Vec<&'a str>, &'a str) {
+        if !self.session.takes_skill_references() {
+            return (Vec::new(), text);
+        }
+        let is_skill = |name: &str| self.available_commands.iter().any(|command| command.skill && command.name == name);
+        let mut names = Vec::new();
+        for word in text.split_whitespace() {
+            let Some(name) = word.strip_prefix('/') else { continue };
+            let name = name.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+            if is_skill(name) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let rest = text.strip_prefix('/').and_then(|invocation| {
+            let (name, rest) = invocation.split_once(char::is_whitespace).unwrap_or((invocation, ""));
+            is_skill(name).then(|| rest.trim_start())
+        });
+        (names, rest.unwrap_or(text))
     }
 
     fn send_prompt(

@@ -9,8 +9,16 @@ fn a_slash_at_the_start_of_the_prompt_names_a_command() {
 }
 
 #[test]
-fn a_slash_later_in_the_prompt_is_not_a_command() {
-    assert_eq!(CompletionToken::at("fix /rev", 8), None);
+fn a_slash_that_starts_a_later_word_names_a_command() {
+    let token = CompletionToken::at("fix /rev", 8).unwrap();
+
+    assert_eq!(token, CompletionToken { trigger: Trigger::Command, range: 4..8 });
+    assert_eq!(token.query("fix /rev"), "rev");
+}
+
+#[test]
+fn a_slash_inside_a_word_is_not_a_completion_token() {
+    assert_eq!(CompletionToken::at("and/or", 6), None);
 }
 
 #[test]

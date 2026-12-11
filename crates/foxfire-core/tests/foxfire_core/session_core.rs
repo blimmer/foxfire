@@ -110,12 +110,12 @@ fn a_rejected_prompt_gives_its_submission_back() {
 }
 
 #[test]
-fn a_skill_named_at_the_start_of_a_prompt_is_sent_as_a_skill_reference_before_the_rest() {
+fn known_skills_are_referenced_before_prompt_text_when_the_agent_takes_skill_references() {
     let takes_skills = acp::PromptCapabilities::new().skill(acp::PromptSkillCapabilities::new());
     let mut skilled = SessionCore::new(SessionCoreConfigBuilder::new().prompt_capabilities(takes_skills).build());
     let mut plain = core();
     for core in [&mut skilled, &mut plain] {
-        receive(core, commands(vec![skill("review"), command("compact")]));
+        receive(core, commands(vec![skill("review"), skill("open-pull-request"), command("compact")]));
     }
 
     for (takes_skills, text, expected) in [
@@ -127,7 +127,32 @@ fn a_skill_named_at_the_start_of_a_prompt_is_sent_as_a_skill_reference_before_th
         (true, "/review", vec![ContentBlock::Skill(acp::SkillReference::new("review"))]),
         (true, "/compact now", vec!["/compact now".into()]),
         (true, "/reviewer", vec!["/reviewer".into()]),
+        (
+            true,
+            "lgtm - /review",
+            vec![ContentBlock::Skill(acp::SkillReference::new("review")), "lgtm - /review".into()],
+        ),
+        (
+            true,
+            "lgtm /review /open-pull-request /review",
+            vec![
+                ContentBlock::Skill(acp::SkillReference::new("review")),
+                ContentBlock::Skill(acp::SkillReference::new("open-pull-request")),
+                "lgtm /review /open-pull-request /review".into(),
+            ],
+        ),
+        (
+            true,
+            "lgtm /review. /open-pull-request,",
+            vec![
+                ContentBlock::Skill(acp::SkillReference::new("review")),
+                ContentBlock::Skill(acp::SkillReference::new("open-pull-request")),
+                "lgtm /review. /open-pull-request,".into(),
+            ],
+        ),
+        (true, "lgtm /unknown /reviewer", vec!["lgtm /unknown /reviewer".into()]),
         (false, "/review the parser", vec!["/review the parser".into()]),
+        (false, "lgtm - /review", vec!["lgtm - /review".into()]),
     ] {
         let core = if takes_skills { &mut skilled } else { &mut plain };
         core.submit(Submission::from(text));

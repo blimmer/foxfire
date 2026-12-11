@@ -18,7 +18,7 @@ impl CompletionToken {
         let start =
             before.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(space, c)| space + c.len_utf8());
         let trigger = match before[start..].chars().next()? {
-            '/' if start == 0 => Trigger::Command,
+            '/' => Trigger::Command,
             '@' => Trigger::File,
             _ => return None,
         };
