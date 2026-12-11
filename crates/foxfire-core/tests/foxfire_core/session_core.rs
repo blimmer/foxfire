@@ -94,11 +94,15 @@ fn a_rejected_prompt_gives_its_submission_back() {
         (PromptRejection::Failed("offline".into()), vec!["Failed to send prompt: offline"]),
     ] {
         let mut core = core();
-        let request_id = submit(&mut core, "retry me");
+        let link = acp::ResourceLink::new("bug.png", "cb://files/1").mime_type("image/png").size(5);
+        let submission = Submission { links: vec![link.clone()], ..Submission::from("retry me") };
+        core.submit(submission.clone());
+        let request_id = core.queued_prompts()[0].request_id;
+        assert_eq!(sent_prompts(&mut core), [vec!["retry me".into(), ContentBlock::ResourceLink(link)]]);
 
         deliver(&mut core, answered(request_id, Err(rejection)));
 
-        assert_eq!(restored(&mut core), Some(Submission::from("retry me")));
+        assert_eq!(restored(&mut core), Some(submission));
         assert_eq!(core.queued_prompts(), []);
         assert_eq!(notices(&core, NoticeLevel::Error), expected_errors);
         assert_eq!(notices(&core, NoticeLevel::Info), Vec::<&str>::new());

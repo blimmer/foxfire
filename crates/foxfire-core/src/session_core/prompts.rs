@@ -117,7 +117,9 @@ impl SessionCore {
         let text = (!text.trim().is_empty()).then(|| acp::ContentBlock::from(text));
         let quoted = self.chat.as_ref().and_then(|chat| chat.quote(&submission.sources));
         let comments = submission.comments.iter().map(ArtifactComment::to_block);
-        let content = skill.into_iter().chain(text).chain(quoted).chain(comments).chain(attachments).collect();
+        let links = submission.links.iter().cloned().map(acp::ContentBlock::ResourceLink);
+        let content =
+            skill.into_iter().chain(text).chain(quoted).chain(comments).chain(attachments).chain(links).collect();
         self.send_prompt(submission, content, acp::IdempotencyKey::generate());
     }
 

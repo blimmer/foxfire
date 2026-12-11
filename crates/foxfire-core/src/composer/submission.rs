@@ -1,4 +1,5 @@
 use crate::composer::attachment::PromptAttachment;
+use agent_client_protocol::v2::schema as acp;
 use foxfire_acp::artifact::comment::ArtifactComment;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -10,6 +11,7 @@ pub struct Submission {
     pub sources: Vec<i64>,
     /// Comments on artifacts, each sent as a block of its own after the text.
     pub comments: Vec<ArtifactComment>,
+    pub links: Vec<acp::ResourceLink>,
 }
 
 impl Submission {
