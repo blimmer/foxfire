@@ -49,7 +49,7 @@ pub(crate) struct RelayBuilder {
 
 pub(crate) struct TestRelay {
     pub(crate) agent: FakeAgentRequests,
-    url: String,
+    pub(crate) url: String,
     cwd: PathBuf,
     _workspace: Box<dyn Any>,
     _data: Option<TempDir>,

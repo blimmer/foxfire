@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -6,9 +6,14 @@ use std::path::PathBuf;
 #[command(
     name = "foxfire-relay",
     version,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
     about = "Serves a stdio ACP agent, and review of the workspace it works in, to Foxfire clients over WebSocket"
 )]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     #[arg(
         long,
         env = "FOXFIRE_RELAY_LISTEN",
@@ -33,4 +38,16 @@ pub struct Cli {
 
     #[arg(required = true, last = true, help = "The agent's command line, after `--`")]
     pub agent: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Connect to a running relay and open a session without sending a prompt
+    Validate {
+        #[arg(default_value = "ws://127.0.0.1:7777/")]
+        url: String,
+        /// Maximum seconds to wait for the relay and the session
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
 }

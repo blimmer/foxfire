@@ -5,5 +5,5 @@ mod relay;
 mod wire;
 mod workspace;
 
-pub use cli::Cli;
+pub use cli::{Cli, Command};
 pub use relay::{Relay, RelayError};

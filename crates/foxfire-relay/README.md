@@ -10,6 +10,14 @@ The agent must support ACP v2. The relay exits if the agent negotiates a differe
 
 The relay does not authenticate clients. Run it only on a network that restricts access, such as a sandbox behind an authenticated proxy.
 
+## Validating startup
+
+```sh
+foxfire-relay validate ws://127.0.0.1:7777/ --timeout 240
+```
+
+This waits for a running relay, initializes an ACP client, requests `session/new` in the workspace the relay reports, and disconnects without prompting. It can create a session. Only the WebSocket handshake is retried. The URL defaults to `ws://127.0.0.1:7777/` and the entire check defaults to 30 seconds.
+
 ## Connecting Foxfire
 
 Set a remote's `acp.websocket` command to one that prints the relay's endpoint as JSON:

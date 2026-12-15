@@ -4,15 +4,17 @@ use crate::wire;
 use crate::workspace::Workspace;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::schema::{
-    AbsolutePath, Implementation, InitializeResponse, ListSessionsRequest, ListSessionsResponse, SessionInfo,
+    AbsolutePath, Implementation, InitializeResponse, ListSessionsRequest, ListSessionsResponse, NewSessionRequest,
+    SessionInfo,
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, ConnectTo, ConnectionDriver, RawJsonRpcError, RawJsonRpcId, RawJsonRpcMessage,
     RawJsonRpcRequest, RawJsonRpcResponse, Role, TransportFrame,
 };
 use chrono::{DateTime, FixedOffset};
-use foxfire_acp::client::initialize_request;
-use foxfire_acp::websocket::WebSocketTransport;
+use foxfire_acp::aether::RemoteServerInfo;
+use foxfire_acp::client::{AcpClientError, connect_acp_client, initialize_request};
+use foxfire_acp::websocket::{ConnectError, Endpoint, WebSocketTransport, connect};
 use foxfire_artifacts::ArtifactHost;
 use foxfire_artifacts::store::{StoreError, TmpDir};
 use futures::StreamExt;
@@ -24,10 +26,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
+use tokio::time::error::Elapsed;
+use tokio::time::{sleep, timeout};
 use tokio_tungstenite::accept_async;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::task::TaskTracker;
@@ -40,6 +45,14 @@ pub enum RelayError {
         #[source]
         source: io::Error,
     },
+    #[error("relay validation timed out")]
+    ValidationTimeout(#[from] Elapsed),
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
+    #[error("relay validation failed: {0}")]
+    Validation(#[from] AcpClientError),
+    #[error("the relay returned no session ID")]
+    MissingSessionId,
     #[error("the spawned agent has no {0} pipe")]
     MissingAgentPipe(&'static str),
     #[error("the agent refused to initialize: {0}")]
@@ -67,6 +80,30 @@ impl Relay {
     pub fn data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = Some(data_dir);
         self
+    }
+
+    pub async fn validate(url: String, deadline: Duration) -> Result<(), RelayError> {
+        let endpoint = Endpoint::new(url);
+        timeout(deadline, async {
+            let socket = loop {
+                match connect(&endpoint).await {
+                    Ok(socket) => break socket,
+                    Err(error) if !error.is_retryable() => return Err(error.into()),
+                    Err(_) => sleep(Duration::from_millis(250)).await,
+                }
+            };
+            let info = Implementation::new("foxfire-relay", env!("CARGO_PKG_VERSION"));
+            let client = connect_acp_client(socket, initialize_request(info)).await?;
+            let remote = RemoteServerInfo::from_meta(client.initialize_response.meta.as_ref())
+                .ok_or_else(|| RelayError::Initialize("the relay reported no workspace".to_owned()))?;
+            let opened = client.handle.request(NewSessionRequest::new(remote.cwd)).await;
+            client.handle.disconnect().await;
+            if opened?.session_id.0.is_empty() {
+                return Err(RelayError::MissingSessionId);
+            }
+            Ok(())
+        })
+        .await?
     }
 
     pub async fn run(self, address: SocketAddr, agent: Command) -> Result<(), RelayError> {
