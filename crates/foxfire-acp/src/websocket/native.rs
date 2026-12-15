@@ -1,4 +1,4 @@
-use super::{ConnectError, Endpoint};
+use super::{ConnectError, Endpoint, HANDSHAKE_TIMEOUT};
 use agent_client_protocol::{ConnectTo, Error, Lines, Role};
 use futures::{SinkExt, StreamExt, stream};
 use std::{io, time::Duration};
@@ -36,7 +36,8 @@ pub struct WebSocketTransport<T> {
 }
 
 pub async fn connect(endpoint: &Endpoint) -> Result<WebSocketTransport<MaybeTlsStream<TcpStream>>, ConnectError> {
-    match connect_async(request(endpoint)?).await {
+    let handshake = timeout(HANDSHAKE_TIMEOUT, connect_async(request(endpoint)?)).await;
+    match handshake.map_err(|_| ConnectError::Timeout)? {
         Ok((socket, _)) => Ok(WebSocketTransport::new(socket)),
         Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::CONFLICT => {
             Err(ConnectError::Occupied)

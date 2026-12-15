@@ -21,7 +21,7 @@ default = ["client"]
 protocol = ["dep:agent-client-protocol", "dep:base64", "dep:bytes", "dep:clankerdiff-protocol", "dep:sha2"]
 client = ["protocol", "dep:futures", "dep:similar", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:wasm-bindgen-futures"]
 testing = ["client", "agent-client-protocol/unstable_mcp_over_acp"]
-websocket = ["client", "dep:gloo-net", "dep:tokio-tungstenite"]
+websocket = ["client", "dep:gloo-net", "dep:gloo-timers", "dep:tokio-tungstenite"]
 
 [[test]]
 name = "comment_test"
@@ -53,6 +53,7 @@ tokio-tungstenite = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 agent-client-protocol = { workspace = true, features = ["wasm_js"], optional = true }
+gloo-timers = { version = "0.4", features = ["futures"], optional = true }
 gloo-net = { version = "0.8", default-features = false, features = ["json", "websocket"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 

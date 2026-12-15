@@ -154,6 +154,16 @@ async fn an_endpoint_is_reached_with_its_headers_and_without_its_subprotocols() 
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_stalled_handshake_times_out_and_can_be_retried() -> Result<(), TestError> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = Endpoint::new(format!("ws://{}", listener.local_addr()?));
+    let error = connect(&endpoint).await.err();
+    assert!(matches!(error, Some(ConnectError::Timeout)));
+    assert!(error.is_some_and(|error| error.is_retryable()));
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_an_attempt_that_could_succeed_later_is_retryable() -> Result<(), TestError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;

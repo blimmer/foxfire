@@ -14,7 +14,10 @@ pub use native::{HandshakeError, WebSocketError, WebSocketTransport, connect};
 
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+use std::time::Duration;
 use thiserror::Error;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where an agent's WebSocket is, and the credentials it asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -35,6 +38,8 @@ pub enum ConnectError {
     InvalidUrl { url: String },
     #[error("invalid WebSocket header `{name}`")]
     InvalidHeader { name: String },
+    #[error("WebSocket handshake timed out")]
+    Timeout,
     #[error("another client is already attached to the agent")]
     Occupied,
     #[error("failed to connect to the agent's WebSocket: {0}")]
@@ -52,7 +57,7 @@ impl ConnectError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::InvalidUrl { .. } | Self::InvalidHeader { .. } => false,
-            Self::Occupied => true,
+            Self::Occupied | Self::Timeout => true,
             Self::Handshake(error) => is_retryable(error),
         }
     }

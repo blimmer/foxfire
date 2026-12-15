@@ -1,4 +1,4 @@
-use super::{ConnectError, Endpoint};
+use super::{ConnectError, Endpoint, HANDSHAKE_TIMEOUT};
 use crate::client::platform::spawn;
 use agent_client_protocol::{ConnectTo, Error, Lines, Role};
 use futures::channel::{mpsc, oneshot};
@@ -6,6 +6,7 @@ use futures::future::{Either, poll_fn, select};
 use futures::{SinkExt, StreamExt};
 use gloo_net::websocket::futures::WebSocket;
 use gloo_net::websocket::{Message, State, WebSocketError};
+use gloo_timers::future::sleep;
 use std::io;
 use std::pin::pin;
 
@@ -56,7 +57,12 @@ async fn pump(
         let _ = opened.send(Err(ConnectError::InvalidUrl { url: endpoint.url }));
         return;
     };
-    let ready = poll_fn(|cx| socket.poll_ready_unpin(cx)).await.is_ok()
+    let handshake = poll_fn(|cx| socket.poll_ready_unpin(cx));
+    let Either::Left((result, _)) = select(handshake, sleep(HANDSHAKE_TIMEOUT)).await else {
+        let _ = opened.send(Err(ConnectError::Timeout));
+        return;
+    };
+    let ready = result.is_ok()
         && matches!(socket.state(), State::Open)
         && (protocols.is_empty() || protocols.contains(&socket.protocol().as_str()));
     let outcome = if ready { Ok(()) } else { Err(refused("the handshake was refused")) };
