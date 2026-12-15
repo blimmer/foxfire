@@ -29,6 +29,7 @@ fn main() -> ExitCode {
                     .release_plz(
                         ReleasePlz::new()
                             .publish_to_crates_io()
+                            .set("dependencies_update", false)
                             .set("release", false)
                             .set("publish", false)
                             .set("semver_check", false),
