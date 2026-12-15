@@ -378,7 +378,7 @@ impl Composer {
         }
         let mentions = mentioned(&text, &self.mentions.get_untracked());
         let comments = self.drafts.take();
-        let submission = Submission { text: text.clone(), mentions, media, sources, comments };
+        let submission = Submission { text: text.clone(), mentions, media, sources, comments, links: Vec::new() };
         self.history.update(|history| history.push(&text));
         batch(|| {
             self.close_completion();
