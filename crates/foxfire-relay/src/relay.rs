@@ -1,4 +1,5 @@
 use crate::chat;
+use crate::events::{self, Activity};
 use crate::hub::{ClientEvent, ClientId, Hub, LiveSession};
 use crate::wire;
 use crate::workspace::Workspace;
@@ -22,7 +23,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::future::OptionFuture;
 use serde::Serialize;
 use serde_json::Value;
-use std::io;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -66,19 +67,27 @@ pub enum RelayError {
 }
 
 const CHAT_DIRECTORY: &str = "chat";
+const LAST_EVENT_GRACE: Duration = Duration::from_secs(1);
 
 pub struct Relay {
     cwd: PathBuf,
     data_dir: Option<PathBuf>,
+    events: Option<Box<dyn Write + Send>>,
 }
 
 impl Relay {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, data_dir: None }
+        Self { cwd, data_dir: None, events: None }
     }
 
     pub fn data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = Some(data_dir);
+        self
+    }
+
+    /// Reports the live session's activity to `sink` as JSON Lines, starting with its current state.
+    pub fn events(mut self, sink: impl Write + Send + 'static) -> Self {
+        self.events = Some(Box::new(sink));
         self
     }
 
@@ -132,12 +141,23 @@ impl Relay {
         let chat = self.data_dir.and_then(|directory| chat::open(directory.join(CHAT_DIRECTORY)));
         tracing::info!(cwd = %workspace.cwd().display(), address = ?listener.local_addr().ok(), "relaying the agent");
 
+        let (activity, published) = Activity::of(live.as_ref().map(|live| live.id.clone()));
+        let last_event = match self.events {
+            Some(sink) => Some(
+                events::write(published, sink)
+                    .map_err(|source| RelayError::Io { context: "start reporting events".to_owned(), source })?,
+            ),
+            None => None,
+        };
         let (events, received) = mpsc::unbounded_channel();
         let accepting = tokio::spawn(accept_clients(listener, events, tasks.clone()));
-        Hub::create(to_agent, initialized, workspace, chat, live).run(from_agent, received).await;
+        Hub::create(to_agent, initialized, workspace, chat, live, activity).run(from_agent, received).await;
         accepting.abort();
         tasks.close();
         tasks.wait().await;
+        if let Some(written) = last_event {
+            let _ = timeout(LAST_EVENT_GRACE, written).await;
+        }
         Err(RelayError::AgentExited)
     }
 }

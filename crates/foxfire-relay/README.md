@@ -59,6 +59,24 @@ The relay gives the agent a `submit_artifact` tool, so that it can show people s
 - Copies and comment threads are kept in a temporary directory and in memory, so they are gone after a restart.
 - An agent advertising neither supported transport is not given the tool.
 
+## Activity events
+
+With `--events -`, the relay writes what it sees of the live session to standard output, one JSON object to a line, whether or not a client is connected. A process that starts the relay can read these to follow the agent without connecting a client of its own. Without the flag, the relay writes nothing to standard output.
+
+```json
+{"seq":4,"sessionId":"sess_1","stateUpdate":{"sessionUpdate":"state_update","state":"running"},"messageId":"msg_1","pendingRequests":0}
+{"seq":5,"sessionId":"sess_1","stateUpdate":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"},"messageId":"msg_1","pendingRequests":0}
+```
+
+- The first line is written when the relay is ready for clients, and another follows each change. Every line holds all five fields. `seq` counts lines from 1 since the relay started, so a reader can tell that it missed none.
+- `stateUpdate` is the last [`state_update`](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#session-states) the agent sent for the live session, as the agent sent it. It is `null` until the agent sends one, and ACP treats a session as idle until then. The relay leaves its meaning to the reader: a turn ends when `state` changes to `idle`, and `stopReason` says why.
+- `messageId` is the ID of the last user message the agent accepted, the one it answers `session/prompt` with. That prompt's turn is over at the next line where `state` changes to `idle`.
+- `pendingRequests` counts the requests from the agent that no client has answered, such as permissions and elicitations, including those of the session's subagents.
+- What the agent replays while it resumes a session is left out, apart from the state it ends on. So are the states of subagents.
+- When another session becomes the live one, `stateUpdate` and `messageId` go back to `null`.
+- Lines wait in memory for a slow reader. If standard output closes, the relay logs a warning and serves clients without reporting. When the relay exits, it gives the last line up to a second to be written.
+- Events carry no message text, but `stateUpdate` can hold the agent's error for a failed turn.
+
 ## Configuration
 
 | Flag | Environment | Default |
@@ -66,6 +84,7 @@ The relay gives the agent a `submit_artifact` tool, so that it can show people s
 | `--listen` | `FOXFIRE_RELAY_LISTEN` | `127.0.0.1:7777` |
 | `--cwd` | `FOXFIRE_RELAY_CWD` | The current directory |
 | `--data-dir` | `FOXFIRE_RELAY_DATA` | `relay` in `$FOXFIRE_HOME`, or in `~/.foxfire` |
+| `--events` | `FOXFIRE_RELAY_EVENTS` | Off. `-` writes [activity events](#activity-events) to standard output |
 
 The relay logs to stderr at `info` level. Set `RUST_LOG` to change the level.
 
