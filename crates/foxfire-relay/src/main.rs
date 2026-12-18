@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(Cli { command, listen, cwd, data_dir, events, agent }: Cli) -> Result<(), RelayError> {
+fn run(Cli { command, listen, cwd, data_dir, events, events_message_meta, agent }: Cli) -> Result<(), RelayError> {
     let io = |context: &str| {
         let context = context.to_owned();
         move |source| RelayError::Io { context, source }
@@ -46,7 +46,7 @@ fn run(Cli { command, listen, cwd, data_dir, events, agent }: Cli) -> Result<(),
         relay = relay.data_dir(directory);
     }
     if let Some(EventOutput::Stdout) = events {
-        relay = relay.events(stdout());
+        relay = relay.events(stdout()).events_message_meta(events_message_meta);
     }
     runtime.block_on(relay.run(listen, command))
 }

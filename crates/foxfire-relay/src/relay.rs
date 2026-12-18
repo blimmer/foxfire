@@ -73,11 +73,12 @@ pub struct Relay {
     cwd: PathBuf,
     data_dir: Option<PathBuf>,
     events: Option<Box<dyn Write + Send>>,
+    events_message_meta: Vec<String>,
 }
 
 impl Relay {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, data_dir: None, events: None }
+        Self { cwd, data_dir: None, events: None, events_message_meta: Vec::new() }
     }
 
     pub fn data_dir(mut self, data_dir: PathBuf) -> Self {
@@ -88,6 +89,12 @@ impl Relay {
     /// Reports the live session's activity to `sink` as JSON Lines, starting with its current state.
     pub fn events(mut self, sink: impl Write + Send + 'static) -> Self {
         self.events = Some(Box::new(sink));
+        self
+    }
+
+    /// Reports, with each user message in the events, what the `_meta` of its content holds under `keys`.
+    pub fn events_message_meta(mut self, keys: Vec<String>) -> Self {
+        self.events_message_meta = keys;
         self
     }
 
@@ -141,7 +148,7 @@ impl Relay {
         let chat = self.data_dir.and_then(|directory| chat::open(directory.join(CHAT_DIRECTORY)));
         tracing::info!(cwd = %workspace.cwd().display(), address = ?listener.local_addr().ok(), "relaying the agent");
 
-        let (activity, published) = Activity::of(live.as_ref().map(|live| live.id.clone()));
+        let (activity, published) = Activity::of(live.as_ref().map(|live| live.id.clone()), self.events_message_meta);
         let last_event = match self.events {
             Some(sink) => Some(
                 events::write(published, sink)

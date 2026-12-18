@@ -1,6 +1,7 @@
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Serialize, Serializer};
+use serde_json::{Map, Value};
 use std::io::{self, Write};
+use std::slice;
 use std::thread;
 use tokio::sync::{mpsc, oneshot};
 
@@ -12,6 +13,8 @@ pub(crate) struct Event {
     session_id: Option<String>,
     state_update: Option<Value>,
     message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "found_or_null")]
+    message_meta: Option<Map<String, Value>>,
     pending_requests: usize,
 }
 
@@ -21,16 +24,19 @@ pub(crate) struct Activity {
     latest: Event,
     reported: Event,
     replayed: Option<Value>,
+    meta_keys: Vec<String>,
 }
 
 impl Activity {
-    pub(crate) fn of(session_id: Option<String>) -> (Self, mpsc::UnboundedReceiver<Event>) {
+    /// Reports, with each user message, what the `_meta` of its content holds under `meta_keys`.
+    pub(crate) fn of(session_id: Option<String>, meta_keys: Vec<String>) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (events, reported) = mpsc::unbounded_channel();
         let mut activity = Self {
             events,
-            latest: Event { session_id, ..Event::default() },
+            latest: Event { session_id, message_meta: select(&meta_keys, &[]), ..Event::default() },
             reported: Event::default(),
             replayed: None,
+            meta_keys,
         };
         activity.report();
         (activity, reported)
@@ -39,7 +45,8 @@ impl Activity {
     pub(crate) fn follow(&mut self, session_id: Option<&str>) {
         if self.latest.session_id.as_deref() != session_id {
             let session_id = session_id.map(str::to_owned);
-            self.latest = Event { seq: self.latest.seq, session_id, ..Event::default() };
+            let message_meta = select(&self.meta_keys, &[]);
+            self.latest = Event { seq: self.latest.seq, session_id, message_meta, ..Event::default() };
         }
     }
 
@@ -49,13 +56,32 @@ impl Activity {
         match (update.get("sessionUpdate").and_then(Value::as_str), replayed) {
             (Some("state_update"), false) => self.latest.state_update = Some(update.clone()),
             (Some("state_update"), true) => self.replayed = Some(update.clone()),
-            (Some("user_message" | "user_message_chunk"), false) => {
-                if let Some(message_id) = update.get("messageId").and_then(Value::as_str) {
-                    self.latest.message_id = Some(message_id.to_owned());
-                }
-            }
+            (Some("user_message" | "user_message_chunk"), false) => self.observe_message(update),
             _ => {}
         }
+    }
+
+    fn observe_message(&mut self, update: &Value) {
+        let Some(message_id) = update.get("messageId").and_then(Value::as_str) else {
+            return;
+        };
+        let content = update.get("content");
+        let blocks = match content {
+            Some(Value::Array(blocks)) => blocks.as_slice(),
+            Some(chunk @ Value::Object(_)) => slice::from_ref(chunk),
+            _ => &[],
+        };
+        let found = select(&self.meta_keys, blocks);
+        let continues = self.latest.message_id.as_deref() == Some(message_id);
+        // As in ACP, a chunk adds to its message's content, and a message that comes with content replaces it.
+        if !continues || matches!(content, Some(Value::Array(_) | Value::Null)) {
+            self.latest.message_meta = found;
+        } else if let (Some(meta), Some(found)) = (&mut self.latest.message_meta, found) {
+            for (key, value) in found {
+                meta.entry(key).or_insert(value);
+            }
+        }
+        self.latest.message_id = Some(message_id.to_owned());
     }
 
     pub(crate) fn finish_replay(&mut self, resumed: bool) {
@@ -76,6 +102,21 @@ impl Activity {
         self.reported.clone_from(&self.latest);
         let _ = self.events.send(self.latest.clone());
     }
+}
+
+/// What the `_meta` of `blocks` holds under each of `keys`, from the first block that has it. `None` when no
+/// key is asked for.
+fn select(keys: &[String], blocks: &[Value]) -> Option<Map<String, Value>> {
+    let found = keys.iter().filter_map(|key| {
+        let value = blocks.iter().find_map(|block| block.get("_meta")?.get(key).filter(|value| !value.is_null()))?;
+        Some((key.clone(), value.clone()))
+    });
+    (!keys.is_empty()).then(|| found.collect())
+}
+
+#[allow(clippy::ref_option, reason = "serde passes the field by reference")]
+fn found_or_null<T: Serializer>(meta: &Option<Map<String, Value>>, serializer: T) -> Result<T::Ok, T::Error> {
+    meta.as_ref().filter(|meta| !meta.is_empty()).serialize(serializer)
 }
 
 /// Writes each event to `sink` on a thread of its own, so a reader that is slow or gone does not hold up the

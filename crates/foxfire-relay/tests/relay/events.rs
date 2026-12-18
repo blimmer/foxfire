@@ -2,8 +2,8 @@ use crate::support::{
     RelayBuilder, SESSION, TestError, allow, asking_agent, permission, permission_options, prompt, resume, transcript,
 };
 use agent_client_protocol::v2::schema::{
-    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, StopReason, SubagentUpdate,
-    UpdateSessionNotification,
+    ContentBlock, ContentChunk, PromptRequest, RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse,
+    SessionUpdate, StopReason, SubagentUpdate, TextContent, UpdateSessionNotification, UserMessage,
 };
 use foxfire_acp::testing::{FakeAgent, announced, idle_notification, run_local, running_notification, user_message};
 use serde_json::{Value, json};
@@ -47,14 +47,19 @@ fn a_turn_that_ends_after_every_client_left_is_reported_as_the_agent_reported_it
 fn what_an_agent_replays_while_resuming_a_session_is_reported_only_as_its_current_state() -> Result<(), TestError> {
     run_local(async {
         let agent = FakeAgent::default().hold::<ResumeSessionRequest>();
-        let mut relay =
-            RelayBuilder::new(agent).saved_session(SESSION, "2026-03-01T00:00:00Z").events().build().await?;
+        let mut relay = RelayBuilder::new(agent)
+            .saved_session(SESSION, "2026-03-01T00:00:00Z")
+            .events()
+            .events_message_meta(KEY)
+            .build()
+            .await?;
         let client = relay.client().await?;
         let opening = spawn_local(client.handle.request(resume(&relay.cwd(), true)));
         let (_, resumed) = relay.agent.held::<ResumeSessionRequest>().recv().await.ok_or(TestError::Closed)?;
         let agent = relay.agent.connection().await.ok_or(TestError::Closed)?;
         agent.send_notification(running_notification(SESSION))?;
-        agent.send_notification(UpdateSessionNotification::new(SESSION, user_message("old", vec!["before".into()])))?;
+        let old = user_message("old", vec![sent_by("ada", "before")]);
+        agent.send_notification(UpdateSessionNotification::new(SESSION, old))?;
         agent.send_notification(idle_notification(SESSION, Some(StopReason::EndTurn)))?;
         agent.send_notification(idle_notification(SESSION, None))?;
         resumed.respond(ResumeSessionResponse::new())?;
@@ -63,6 +68,7 @@ fn what_an_agent_replays_while_resuming_a_session_is_reported_only_as_its_curren
         let current = relay.activity(|event| event["seq"] == 2).await?;
         let snapshot = json!({ "sessionUpdate": "state_update", "state": "idle" });
         assert_eq!((&current["stateUpdate"], &current["messageId"]), (&snapshot, &Value::Null));
+        assert_eq!(current["messageMeta"], Value::Null);
         agent.send_notification(running_notification(SESSION))?;
         agent.send_notification(idle_notification(SESSION, Some(StopReason::MaxTokens)))?;
         let live: Vec<Value> = vec![relay.activity(|_| true).await?, relay.activity(|_| true).await?];
@@ -191,6 +197,150 @@ fn a_reader_that_goes_away_does_not_stop_the_relay() -> Result<(), TestError> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn a_user_message_is_reported_with_only_the_metadata_asked_for() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let started = relay.activity(|_| true).await?;
+        assert_eq!(started.get("messageMeta"), Some(&Value::Null));
+
+        let client = relay.creator().await?;
+        let blocks = vec![sent_by("ada", "the words"), sent_by("bob", "more words")];
+        client.handle.request(PromptRequest::new(SESSION, blocks)).await?;
+        let prompted = relay.activity(|event| !event["messageId"].is_null()).await?;
+        assert_eq!(prompted["messageMeta"], sender("ada"));
+        let line = prompted.to_string();
+        assert!(!line.contains("words") && !line.contains("app/other"), "{line}");
+        Ok(())
+    })
+}
+
+#[test]
+fn metadata_stays_with_its_message_after_the_client_that_sent_it_left() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let client = relay.creator().await?;
+        let accepted = client.handle.request(PromptRequest::new(SESSION, vec![sent_by("ada", "go")])).await?;
+        client.handle.disconnect().await;
+
+        relay.agent.turns.end(StopReason::EndTurn);
+        let ended = relay.activity(is_idle).await?;
+        assert_eq!((&ended["messageId"], &ended["messageMeta"]), (&json!(accepted.message_id), &sender("ada")));
+        Ok(())
+    })
+}
+
+#[test]
+fn each_message_of_a_turn_is_reported_with_its_own_metadata() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let client = relay.creator().await?;
+        client.handle.request(PromptRequest::new(SESSION, vec![sent_by("ada", "go")])).await?;
+        let prompted = relay.activity(|event| !event["messageId"].is_null()).await?;
+        assert_eq!(prompted["messageMeta"], sender("ada"));
+
+        relay.agent.turns.update(user_message("steered", vec![sent_by("bob", "left a bit")]));
+        let steered = relay.activity(|_| true).await?;
+        assert_eq!(steered["stateUpdate"]["state"], "running");
+        assert_eq!((&steered["messageId"], &steered["messageMeta"]), (&json!("steered"), &sender("bob")));
+
+        relay.agent.turns.end(StopReason::EndTurn);
+        let ended = relay.activity(is_idle).await?;
+        assert_eq!((&ended["messageId"], &ended["messageMeta"]), (&json!("steered"), &sender("bob")));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_message_without_the_metadata_asked_for_does_not_keep_the_last_ones() -> Result<(), TestError> {
+    run_local(async {
+        let agent = FakeAgent::new(SESSION).prompt_reply("hi");
+        let mut relay = RelayBuilder::new(agent).events().events_message_meta(KEY).build().await?;
+        let mut client = relay.creator().await?;
+        client.handle.request(PromptRequest::new(SESSION, vec![sent_by("ada", "go")])).await?;
+        assert_eq!(transcript(&mut client).await?, ["go", "hi"]);
+        let unsigned = client.handle.request(prompt("again")).await?;
+
+        let prompted = relay.activity(|event| event["messageId"] == json!(unsigned.message_id)).await?;
+        assert_eq!(prompted.get("messageMeta"), Some(&Value::Null));
+        Ok(())
+    })
+}
+
+#[test]
+fn chunks_of_a_message_add_to_its_metadata_and_take_none_away() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let client = relay.creator().await?;
+        client.handle.request(prompt("go")).await?;
+
+        relay.agent.turns.update(chunk("typed", "one".into()));
+        let begun = relay.activity(|event| event["messageId"] == "typed").await?;
+        assert_eq!(begun["messageMeta"], Value::Null);
+        relay.agent.turns.update(chunk("typed", sent_by("ada", "two")));
+        assert_eq!(relay.activity(|_| true).await?["messageMeta"], sender("ada"));
+
+        relay.agent.turns.update(chunk("typed", sent_by("bob", "three")));
+        relay.agent.turns.update(chunk("typed", "four".into()));
+        relay.agent.turns.update(chunk("other", "five".into()));
+        let other = relay.activity(|_| true).await?;
+        assert_eq!((&other["messageId"], &other["messageMeta"]), (&json!("other"), &Value::Null));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_message_sent_again_with_content_is_reported_with_the_metadata_of_that_content() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let client = relay.creator().await?;
+        client.handle.request(prompt("go")).await?;
+        relay.agent.turns.update(user_message("typed", vec![sent_by("ada", "one")]));
+        let typed = relay.activity(|event| event["messageId"] == "typed").await?;
+        assert_eq!(typed["messageMeta"], sender("ada"));
+
+        relay.agent.turns.update(SessionUpdate::UserMessage(UserMessage::new("typed")));
+        relay.agent.turns.update(user_message("typed", vec![sent_by("bob", "two")]));
+        assert_eq!(relay.activity(|_| true).await?["messageMeta"], sender("bob"));
+        relay.agent.turns.update(user_message("typed", vec!["three".into()]));
+        assert_eq!(relay.activity(|_| true).await?["messageMeta"], Value::Null);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_subagents_message_is_not_reported_for_its_parent() -> Result<(), TestError> {
+    run_local(async {
+        let mut relay = RelayBuilder::new(FakeAgent::new(SESSION)).events().events_message_meta(KEY).build().await?;
+        let client = relay.creator().await?;
+        let accepted = client.handle.request(PromptRequest::new(SESSION, vec![sent_by("ada", "go")])).await?;
+        let agent = relay.agent.connection().await.ok_or(TestError::Closed)?;
+        agent.send_notification(announced(SESSION, SubagentUpdate::new("child")))?;
+        let task = user_message("task", vec![sent_by("eve", "look into it")]);
+        agent.send_notification(UpdateSessionNotification::new("child", task))?;
+
+        relay.agent.turns.end(StopReason::EndTurn);
+        let ended = relay.activity(is_idle).await?;
+        assert_eq!((&ended["messageId"], &ended["messageMeta"]), (&json!(accepted.message_id), &sender("ada")));
+        Ok(())
+    })
+}
+
+const KEY: &str = "app/prompt";
+
+fn sent_by(sender: &str, text: &str) -> ContentBlock {
+    let meta = json!({ KEY: { "sender": sender }, "app/other": true });
+    ContentBlock::Text(TextContent::new(text).meta(meta.as_object().cloned()))
+}
+
+fn sender(sender: &str) -> Value {
+    json!({ KEY: { "sender": sender } })
+}
+
+fn chunk(message_id: &str, content: ContentBlock) -> SessionUpdate {
+    SessionUpdate::UserMessageChunk(ContentChunk::new(content, message_id.to_owned()))
 }
 
 fn is_idle(event: &Value) -> bool {

@@ -50,6 +50,7 @@ pub(crate) struct RelayBuilder {
     repository: bool,
     chat: bool,
     events: bool,
+    events_message_meta: Vec<String>,
     data_dir: Option<PathBuf>,
     saved_sessions: Vec<(&'static str, &'static str)>,
 }
@@ -69,7 +70,15 @@ pub(crate) struct TestRelay {
 
 impl RelayBuilder {
     pub(crate) fn new(agent: FakeAgent) -> Self {
-        Self { agent, repository: false, chat: false, events: false, data_dir: None, saved_sessions: Vec::new() }
+        Self {
+            agent,
+            repository: false,
+            chat: false,
+            events: false,
+            events_message_meta: Vec::new(),
+            data_dir: None,
+            saved_sessions: Vec::new(),
+        }
     }
 
     pub(crate) fn saved_session(mut self, session_id: &'static str, updated_at: &'static str) -> Self {
@@ -84,6 +93,11 @@ impl RelayBuilder {
 
     pub(crate) fn events(mut self) -> Self {
         self.events = true;
+        self
+    }
+
+    pub(crate) fn events_message_meta(mut self, key: &str) -> Self {
+        self.events_message_meta.push(key.to_owned());
         self
     }
 
@@ -131,7 +145,7 @@ impl RelayBuilder {
         }
         let (sink, events) = mpsc::channel(1);
         if self.events {
-            relay = relay.events(EventSink(sink));
+            relay = relay.events(EventSink(sink)).events_message_meta(self.events_message_meta);
         }
         let served = tokio::spawn(relay.serve(listener, agent));
         Ok(TestRelay {
